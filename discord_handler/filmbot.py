@@ -379,6 +379,48 @@ class FilmBot:
         ]
         return sorted(nominations, key=Film.sortKey)
 
+    def shortlist(self, *, DiscordUserID, add=None, remove=None):
+        """Return the member's private shortlist after any requested edit."""
+        key = key_map({"PK": self.guildID, "SK": f"SHORTLIST#{DiscordUserID}"})
+        if add is None and remove is None:
+            item = self.client.get_item(
+                TableName=TABLE_NAME, Key=key, ConsistentRead=True
+            ).get("Item", {})
+        else:
+            if add is not None and remove is not None:
+                raise UserError("Please add or remove one film at a time.")
+            title = (add if add is not None else remove).strip()
+            # Keep the entire list within one Discord message.
+            if not title or len(title.encode("utf-16-le")) // 2 > 90:
+                raise UserError("Enter a film title of 1 to 90 characters.")
+
+            values = {":film": keyed({title})}
+            if add is not None:
+                update = "ADD Titles :film"
+                condition = (
+                    "attribute_not_exists(Titles) OR size(Titles) < :limit"
+                )
+                values[":limit"] = keyed(20)
+                error = "Your shortlist is full. Remove a film before adding another."
+            else:
+                update = "DELETE Titles :film"
+                condition = "contains(Titles, :title)"
+                values[":title"] = keyed(title)
+                error = "That film is not on your shortlist."
+            try:
+                item = self.client.update_item(
+                    TableName=TABLE_NAME,
+                    Key=key,
+                    UpdateExpression=update,
+                    ConditionExpression=condition,
+                    ExpressionAttributeValues=values,
+                    ReturnValues="ALL_NEW",
+                )["Attributes"]
+            except self.client.exceptions.ConditionalCheckFailedException:
+                raise UserError(error)
+
+        return sorted(item.get("Titles", {}).get("SS", []), key=str.casefold)
+
     def get_users_by_nomination(self):
         """Return an array of users with details of their (optionally) nominated films.
         This array is in the order that they should be watched based on their vote tally.

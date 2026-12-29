@@ -34,6 +34,7 @@ The partition key will be Discord Guild ID.
 The sort key will take one of the following forms:
   1. `"DISCORDUSER#" + DiscordUserID`
   2. `"FILM#WATCHED#" + DateTimeStarted + "#" + FilmID`
+  3. `"SHORTLIST#" + DiscordUserID`
 
 Where:
   * `DiscordUserID` is the user's Discord ID (supplied by Discord)
@@ -58,6 +59,10 @@ When a user has an active nomination, the following additional fields are presen
   * `CastVotes` is a non-negative integer representing the number of preference votes cast for this film
   * `AttendanceVotes` is a non-negative integer representing the number of attendance votes accumulated by this user's nominations over time
   * `DateNominated` is an ISO 8601 formatted string of the UTC datetime this film was nominated
+
+### "SHORTLIST#*" Record Format
+
+`Titles` is a string set of potential nominations, absent when the list is empty. Keeping it separate from `DISCORDUSER#` records lets members save films without joining the vote.
 
 ### "FILM#WATCHED#*" Record Format
 

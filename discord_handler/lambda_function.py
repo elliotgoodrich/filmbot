@@ -38,8 +38,11 @@ def verify_signature(event):
 
 
 def lambda_handler(event, context):
-    print(f"in={json.dumps(event)}")
     verify_signature(event)
+    private = event["body-json"].get("data", {}).get("name") == "shortlist"
+    if not private:
+        print(f"in={json.dumps(event)}")
     response = handle_discord(event, client)
-    print(f"out={json.dumps(response)}")
+    if not private:
+        print(f"out={json.dumps(response)}")
     return response

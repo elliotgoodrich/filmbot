@@ -12,7 +12,7 @@ from discord_handler import (
     DiscordMessageComponent,
     MessageComponentID,
 )
-from filmbot import TABLE_NAME, key_map
+from filmbot import FilmBot, TABLE_NAME, key_map
 
 AWS_REGION = "eu-west-2"
 
@@ -203,6 +203,95 @@ class TestDiscordHandler(unittest.TestCase):
                     },
                 },
             )
+
+    def shortlist(self, user="abc", guild="123", **options):
+        data = {"name": "shortlist"}
+        if options:
+            data["options"] = [
+                {"name": name, "value": value}
+                for name, value in options.items()
+            ]
+        response = handle_discord(
+            {
+                "body-json": {
+                    "type": DiscordRequest.APPLICATION_COMMAND,
+                    "data": data,
+                    "guild_id": guild,
+                    "member": {"user": {"id": user}},
+                }
+            },
+            self.dynamodb_client,
+        )
+        self.assertEqual(
+            response["type"], DiscordResponse.CHANNEL_MESSAGE_WITH_SOURCE
+        )
+        self.assertEqual(response["data"]["flags"], DiscordFlag.EPHEMERAL_FLAG)
+        return response["data"]["content"]
+
+    def test_private_shortlist(self):
+        empty = self.shortlist()
+        self.assertIn("empty", empty)
+        self.shortlist(add="  Moon  ")
+        self.shortlist(add="Moon")
+        self.shortlist(add="Arrival")
+        self.assertEqual(
+            self.shortlist().splitlines()[1:], ["- Arrival", "- Moon"]
+        )
+        self.assertEqual(self.shortlist(user="def"), empty)
+        self.assertEqual(self.shortlist(guild="456"), empty)
+        self.shortlist(user="def", remove="Moon")
+        self.shortlist(remove="Arrival")
+        self.assertEqual(self.shortlist().splitlines()[1:], ["- Moon"])
+
+        # Keeping a shortlist must not register a voter or nominate a film.
+        bot = FilmBot(self.dynamodb_client, "123")
+        self.assertEqual(bot.get_users(), {})
+        self.assertEqual(bot.get_all_films(), [])
+        self.shortlist(remove="Moon")
+        self.assertEqual(self.shortlist(), empty)
+
+    @patch.dict(os.environ, AWS_REGION=AWS_REGION)
+    def test_shortlist_is_not_logged(self):
+        import lambda_function
+
+        event = {
+            "body-json": {
+                "type": DiscordRequest.APPLICATION_COMMAND,
+                "data": {
+                    "name": "shortlist",
+                    "options": [{"name": "add", "value": "Moon"}],
+                },
+                "guild_id": "123",
+                "member": {"user": {"id": "abc"}},
+            }
+        }
+        with (
+            patch.object(lambda_function, "verify_signature"),
+            patch("builtins.print") as log,
+        ):
+            response = lambda_function.lambda_handler(event, None)
+        self.assertIn("Moon", response["data"]["content"])
+        log.assert_not_called()
+
+    def test_shortlist_invalid_edits(self):
+        self.shortlist(add="Moon")
+        before = self.shortlist()
+        self.assertIn("one", self.shortlist(add="Alien", remove="Moon"))
+        self.assertIn("title", self.shortlist(add="   "))
+        self.assertIn("title", self.shortlist(add="x" * 91))
+        self.assertIn("not on", self.shortlist(remove="Alien"))
+        self.assertEqual(self.shortlist(), before)
+
+    def test_shortlist_fits_one_message(self):
+        for i in range(20):
+            self.shortlist(add=str(i).zfill(90))
+        full = self.shortlist()
+        self.assertEqual(len(full.splitlines()), 21)
+        self.assertLessEqual(len(full), 2000)
+        self.assertIn("full", self.shortlist(add="Overflow"))
+        self.assertEqual(self.shortlist(), full)
+        self.shortlist(remove=str(0).zfill(90))
+        self.assertIn("Another", self.shortlist(add="Another"))
 
     def test_workflow(self):
         # 1. Check /peek and /history with an empty DB

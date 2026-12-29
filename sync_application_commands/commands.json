@@ -28,6 +28,26 @@
     ]
   },
   {
+    "name": "shortlist",
+    "type": 1,
+    "contexts": [0],
+    "description": "View your private list of potential nominations, or add or remove a film",
+    "options": [
+      {
+        "name": "add",
+        "description": "Film title to save for later",
+        "type": 3,
+        "max_length": 90
+      },
+      {
+        "name": "remove",
+        "description": "Exact film title to remove from your shortlist",
+        "type": 3,
+        "max_length": 90
+      }
+    ]
+  },
+  {
     "name": "peek",
     "type": 1,
     "description": "Display the current set of nominations and current voting status"

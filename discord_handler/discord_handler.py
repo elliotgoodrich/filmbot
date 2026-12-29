@@ -232,6 +232,7 @@ def handle_application_command(event, client):
     """
     Handle the application commands that we support:
       * /nominate [FilmName]
+      * /shortlist [add:FilmName | remove:FilmName]
       * /vote [FilmID]
       * /peek
       * /watch [FilmID]
@@ -269,6 +270,28 @@ def handle_application_command(event, client):
                         )
                     )
                 )
+            },
+        }
+    elif command == "shortlist":
+        options = {
+            o["name"]: o["value"] for o in body["data"].get("options", [])
+        }
+        titles = filmbot.shortlist(
+            DiscordUserID=user_id,
+            add=options.get("add"),
+            remove=options.get("remove"),
+        )
+        content = (
+            "Your shortlist:\n" + "\n".join(f"- {title}" for title in titles)
+            if titles
+            else "Your shortlist is empty. Use `/shortlist add:` to save a film."
+        )
+        return {
+            "type": DiscordResponse.CHANNEL_MESSAGE_WITH_SOURCE,
+            "data": {
+                "content": content,
+                "flags": DiscordFlag.EPHEMERAL_FLAG,
+                "allowed_mentions": {"parse": []},
             },
         }
     elif command == "vote":

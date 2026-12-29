@@ -19,6 +19,12 @@ Use `/peek` at any time to see the current standings and who still needs to nomi
 
 Each member can have one active nomination at a time. Use `/nominate <film>` to nominate — the bot searches [The Movie Database](https://www.themoviedb.org/) as you type and links to the IMDb page where available. Once your film has been watched, you can nominate again immediately.
 
+### Private shortlist
+
+Use `/shortlist add:Arrival (2016)` to save a possible nomination. Run `/shortlist` to see your list, or `/shortlist remove:Arrival (2016)` to remove the exact title. Only you see the replies. Each server has its own list of up to 20 titles per member, with up to 90 characters per title.
+
+Saving a film doesn't nominate it or enter you into the vote. Use `/nominate` when you're ready to share your pick.
+
 ## Voting
 
 Use `/vote <film>` to cast your preference vote for another member's nomination. You cannot vote for your own film. You can change your vote at any time before watching starts. Once every member has voted, the full rankings are displayed.
@@ -45,6 +51,7 @@ There is a 24-hour cooldown between films.
 | Command | Description |
 |---------|-------------|
 | `/nominate <film>` | Nominate a film (one active nomination per member) |
+| `/shortlist` | View your private shortlist, or use `add` or `remove` to edit it |
 | `/vote <film>` | Vote for another member's nomination |
 | `/peek` | View current nominations, vote counts, and who still needs to act |
 | `/watch <film>` | Start watching the selected film |
