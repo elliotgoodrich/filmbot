@@ -6,6 +6,51 @@
   2. `pip install -r dev_requirements.txt -r requirements.txt`
   3. `python -m unittest discover -v`
 
+## Testing changes in Discord
+
+[`dev_server.py`](discord_handler/dev_server.py) runs FilmBot on your machine
+using your own Discord application. It doesn't need an AWS account, as
+DynamoDB is replaced by an in-memory mock. All data is lost when the server
+stops.
+
+First-time setup:
+
+  1. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications)
+  2. Under "Installation", add the `bot` scope next to `applications.commands` for "Guild Install" and select the "View Channels" and "Connect" permissions, which `/watch` needs to find who is in the voice channel. Then use the install link to add it to a Discord server that you use for testing
+  3. Create a `.env` file at the root of the repository, which is ignored by Git, containing:
+
+     ```
+     DISCORD_APPLICATION_ID=...
+     FILMBOT_PUBLIC_KEY=...
+     DISCORD_BOT_TOKEN=...
+     TMDB_TOKEN=...
+     ```
+
+      * `DISCORD_APPLICATION_ID` is the "Application ID" under "General Information"
+      * `FILMBOT_PUBLIC_KEY` is the "Public Key" under "General Information"
+      * `DISCORD_BOT_TOKEN` is the token under "Bot", and is needed to register commands and for `/watch` to find who is in the voice channel
+      * `TMDB_TOKEN` is an "API Read Access Token" from [The Movie Database](https://www.themoviedb.org/settings/api), and is needed for `/nominate` to autocomplete
+  4. Install [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/), or any other tool that can expose a local port over HTTPS
+
+Then, to run your changes:
+
+  1. `cd discord_handler`
+  2. `python dev_server.py`
+  3. In another terminal, `cloudflared tunnel --url http://localhost:8000`
+  4. Set "Interactions Endpoint URL" under "General Information" to the `https://` URL printed by `cloudflared`. This URL changes each time `cloudflared` is restarted
+
+Restart `dev_server.py` to pick up code changes.
+
+The first time, and whenever you change
+[`commands.json`](sync_application_commands/commands.json), register the
+commands with your application from the root of the repository:
+
+```
+python sync_application_commands/sync_application_commands.py --commands sync_application_commands/commands.json
+```
+
+Never share your bot token or commit it to the repository.
+
 ## Formatting
 
   1. `python -m black .`

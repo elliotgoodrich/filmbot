@@ -1,3 +1,4 @@
 black
 boto3
 moto ~= 3.1
+python-dotenv
