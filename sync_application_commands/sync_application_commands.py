@@ -12,20 +12,40 @@
 # =====
 #
 # $ python sync_application_commands.py --application_id 123 --bot_token abc --commands commands.json
+#
+# `--application_id` and `--bot_token` default to the environment variables
+# `DISCORD_APPLICATION_ID` and `DISCORD_BOT_TOKEN`, which can also be set in a
+# `.env` file at the root of the repository.
 
 import argparse
 import requests
 import json
+import os
 import sys
 import time
+from pathlib import Path
+
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).parents[1] / ".env")
+except ImportError:
+    # `python-dotenv` is only a development dependency
+    pass
 
 parser = argparse.ArgumentParser(
     description="Sync Discord application commands"
 )
 parser.add_argument(
-    "--application_id", required=True, help="Discord application ID"
+    "--application_id",
+    default=os.environ.get("DISCORD_APPLICATION_ID"),
+    help="Discord application ID",
 )
-parser.add_argument("--bot_token", required=True, help="Discord bot token")
+parser.add_argument(
+    "--bot_token",
+    default=os.environ.get("DISCORD_BOT_TOKEN"),
+    help="Discord bot token",
+)
 parser.add_argument("--commands", required=True, help="Path to commands.json")
 parser.add_argument(
     "--dry-run",
@@ -33,6 +53,10 @@ parser.add_argument(
     help="Print what would change without making any modifications",
 )
 args = parser.parse_args()
+if not args.application_id:
+    parser.error("--application_id or DISCORD_APPLICATION_ID must be set")
+if not args.bot_token:
+    parser.error("--bot_token or DISCORD_BOT_TOKEN must be set")
 
 
 def request_with_retry(method, url, **kwargs):
