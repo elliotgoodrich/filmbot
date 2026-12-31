@@ -534,6 +534,28 @@ class FilmBot:
         `DiscordUserID` already has a nomination then throw an exception.
         """
 
+        # Remove the title only if the nomination commits. Don't create
+        # shortlist records for members who have never saved a film.
+        shortlist_updates = []
+        if FilmName in self.shortlist(DiscordUserID=DiscordUserID):
+            shortlist_updates.append(
+                {
+                    "Update": {
+                        "TableName": TABLE_NAME,
+                        "Key": key_map(
+                            {
+                                "PK": self.guildID,
+                                "SK": f"SHORTLIST#{DiscordUserID}",
+                            }
+                        ),
+                        "UpdateExpression": "DELETE Titles :film",
+                        "ExpressionAttributeValues": {
+                            ":film": keyed({FilmName})
+                        },
+                    }
+                }
+            )
+
         try:
             self.client.transact_write_items(
                 TransactItems=[
@@ -570,6 +592,7 @@ class FilmBot:
                             ),
                         }
                     },
+                    *shortlist_updates,
                 ]
             )
         except self.client.exceptions.TransactionCanceledException as e:

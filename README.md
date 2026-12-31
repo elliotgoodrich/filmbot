@@ -21,9 +21,9 @@ Each member can have one active nomination at a time. Use `/nominate <film>` to 
 
 ### Private shortlist
 
-Use `/shortlist add:Arrival (2016)` to save a possible nomination. Run `/shortlist` to see your list, or `/shortlist remove:Arrival (2016)` to remove the exact title. Only you see the replies. Each server has its own list of up to 20 titles per member, with up to 90 characters per title.
+Use `/shortlist add:Arrival (2016)` to save a possible nomination. As you type, you can pick a title from TMDB. Run `/shortlist` to see your list, or pick a saved title from `/shortlist remove`. Only you see the replies. Each server has its own list of up to 20 titles per member, with up to 90 characters per title.
 
-Saving a film doesn't nominate it or enter you into the vote. Use `/nominate` when you're ready to share your pick.
+Saving a film doesn't nominate it or enter you into the vote. Open `/nominate` to pick from your shortlist, or start typing to search TMDB. A successful nomination removes the matching title from your list.
 
 ## Voting
 

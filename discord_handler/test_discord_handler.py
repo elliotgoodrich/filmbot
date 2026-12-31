@@ -270,8 +270,87 @@ class TestDiscordHandler(unittest.TestCase):
             patch("builtins.print") as log,
         ):
             response = lambda_function.lambda_handler(event, None)
+            event["body-json"][
+                "type"
+            ] = DiscordRequest.APPLICATION_COMMAND_AUTOCOMPLETE
+            event["body-json"]["data"] = {
+                "name": "nominate",
+                "options": [{"name": "film", "value": ""}],
+            }
+            suggestions = lambda_function.lambda_handler(event, None)
         self.assertIn("Moon", response["data"]["content"])
+        self.assertEqual(suggestions["data"]["choices"][0]["name"], "Moon")
         log.assert_not_called()
+
+    def autocomplete(self, command, option, value):
+        response = handle_discord(
+            {
+                "body-json": {
+                    "type": DiscordRequest.APPLICATION_COMMAND_AUTOCOMPLETE,
+                    "data": {
+                        "name": command,
+                        "options": [
+                            {"name": option, "value": value, "focused": True}
+                        ],
+                    },
+                    "guild_id": "123",
+                    "member": {"user": {"id": "abc"}},
+                }
+            },
+            self.dynamodb_client,
+        )
+        self.assertEqual(
+            response["type"],
+            DiscordResponse.APPLICATION_COMMAND_AUTOCOMPLETE_RESULT,
+        )
+        return response["data"]["choices"]
+
+    @patch("discord_handler.requests.get")
+    def test_shortlist_autocomplete(self, get):
+        get.return_value.json.return_value = {
+            "results": [
+                {"title": "Moon", "release_date": "2009-06-12", "id": 17431}
+            ]
+        }
+        moon = {"name": "Moon (2009)", "value": "Moon (2009)"}
+        self.assertEqual(self.autocomplete("shortlist", "add", "Mo"), [moon])
+        self.assertEqual(
+            self.autocomplete("nominate", "film", "Mo")[0]["value"],
+            "TMDB:17431:Moon (2009)",
+        )
+        get.reset_mock()
+        self.shortlist(add=moon["value"])
+        self.shortlist(add="Arrival")
+        self.shortlist(user="def", add="Alien")
+        self.shortlist(guild="456", add="Jaws")
+        expected = [{"name": "Arrival", "value": "Arrival"}, moon]
+        self.assertEqual(
+            self.autocomplete("shortlist", "remove", ""), expected
+        )
+        self.assertEqual(
+            self.autocomplete("shortlist", "remove", "ooN"), [moon]
+        )
+        self.assertEqual(self.autocomplete("nominate", "film", ""), expected)
+        get.assert_not_called()
+
+    def test_only_successful_nomination_removes_shortlisted_title(self):
+        for title in ("Moon", "Arrival"):
+            self.shortlist(add=title)
+            handle_discord(
+                {
+                    "body-json": {
+                        "type": DiscordRequest.APPLICATION_COMMAND,
+                        "data": {
+                            "name": "nominate",
+                            "options": [{"value": title}],
+                        },
+                        "guild_id": "123",
+                        "member": {"user": {"id": "abc"}},
+                    }
+                },
+                self.dynamodb_client,
+            )
+        self.assertEqual(self.shortlist().splitlines()[1:], ["- Arrival"])
 
     def test_shortlist_invalid_edits(self):
         self.shortlist(add="Moon")

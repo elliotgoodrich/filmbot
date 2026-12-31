@@ -469,16 +469,37 @@ def handle_application_command(event, client):
 
 def handle_autocomplete(event, client):
     """
-    Handle the autocomplete for 3 of the application commands that we support:
+    Handle autocomplete for the following application commands:
       * /nominate [FilmName]
+      * /shortlist [add:FilmName | remove:FilmName]
       * /vote [FilmID]
       * /watch [FilmID]
     """
     body = event["body-json"]
     command = body["data"]["name"]
     guild_id = body["guild_id"]
-    if command == "nominate":
-        partial_film_name = body["data"]["options"][0]["value"]
+    if command in ("nominate", "shortlist"):
+        options = body["data"]["options"]
+        option = next((o for o in options if o.get("focused")), options[0])
+        partial_film_name = option["value"]
+        if option.get("name") == "remove" or (
+            command == "nominate" and not partial_film_name
+        ):
+            filmbot = FilmBot(DynamoDBClient=client, GuildID=guild_id)
+            titles = filmbot.shortlist(
+                DiscordUserID=body["member"]["user"]["id"]
+            )
+            return {
+                "type": DiscordResponse.APPLICATION_COMMAND_AUTOCOMPLETE_RESULT,
+                "data": {
+                    "choices": [
+                        {"name": title, "value": title}
+                        for title in titles
+                        if partial_film_name.casefold() in title.casefold()
+                    ]
+                },
+            }
+
         MAX_RESULTS = 5
         r = requests.get(
             "https://api.themoviedb.org/3/search/movie",
@@ -493,20 +514,21 @@ def handle_autocomplete(event, client):
         results.sort(
             key=lambda m: (title_order[m["title"]], -m.get("vote_count", 0))
         )
+        choices = []
+        for m in results:
+            title = f"{m['title']} ({m.get('release_date', '')[:4]})"
+            if (
+                command == "shortlist"
+                and len(title.encode("utf-16-le")) // 2 > 90
+            ):
+                continue
+            value = (
+                encode_TMDB(m["id"], title) if command == "nominate" else title
+            )
+            choices.append({"name": title, "value": value})
         return {
             "type": DiscordResponse.APPLICATION_COMMAND_AUTOCOMPLETE_RESULT,
-            "data": {
-                "choices": [
-                    {
-                        "name": f"{m['title']} ({m.get('release_date', '')[:4]})",
-                        "value": encode_TMDB(
-                            m["id"],
-                            f"{m['title']} ({m.get('release_date', '')[:4]})",
-                        ),
-                    }
-                    for m in results
-                ]
-            },
+            "data": {"choices": choices},
         }
 
     elif command == "vote":

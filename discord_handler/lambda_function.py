@@ -14,7 +14,7 @@
 import os
 import json
 import boto3
-from discord_handler import handle_discord
+from discord_handler import DiscordRequest, handle_discord
 from nacl.signing import VerifyKey
 from nacl.exceptions import BadSignatureError
 
@@ -39,7 +39,12 @@ def verify_signature(event):
 
 def lambda_handler(event, context):
     verify_signature(event)
-    private = event["body-json"].get("data", {}).get("name") == "shortlist"
+    body = event["body-json"]
+    name = body.get("data", {}).get("name")
+    private = name == "shortlist" or (
+        name == "nominate"
+        and body["type"] == DiscordRequest.APPLICATION_COMMAND_AUTOCOMPLETE
+    )
     if not private:
         print(f"in={json.dumps(event)}")
     response = handle_discord(event, client)

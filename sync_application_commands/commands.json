@@ -37,12 +37,14 @@
         "name": "add",
         "description": "Film title to save for later",
         "type": 3,
+        "autocomplete": true,
         "max_length": 90
       },
       {
         "name": "remove",
         "description": "Exact film title to remove from your shortlist",
         "type": 3,
+        "autocomplete": true,
         "max_length": 90
       }
     ]
