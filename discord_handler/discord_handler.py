@@ -1,8 +1,10 @@
 from filmbot import FilmBot, VotingStatus, AttendanceStatus, Film
 from UserError import UserError
+from concurrent.futures import ThreadPoolExecutor, wait
 import datetime as dt
 import os
 import requests
+import time
 from uuid import uuid1
 
 MAX_MESSAGE_SIZE = 2000
@@ -14,6 +16,19 @@ MAX_MESSAGE_SIZE = 2000
 # next set.  Realistically this should be small enough to fill 2KB but less a multiple
 # of the DynamoDB block size (4KB) in order to minimize cost.
 HISTORY_LIMIT = 80
+
+DISCORD_API = "https://discord.com/api/v10"
+
+# Discord must receive a reply within 3 seconds, which also has to cover the
+# DynamoDB requests and any Lambda cold start.  `VOICE_LOOKUP_BUDGET` limits all
+# of the voice lookups for one command and `VOICE_REQUEST_TIMEOUT` limits each
+# request.  Both are in seconds.
+VOICE_LOOKUP_BUDGET = 1.5
+VOICE_REQUEST_TIMEOUT = 1.0
+VOICE_LOOKUP_CONCURRENCY = 10
+
+# The JSON error code returned with a 404 if the user is not in a voice channel
+UNKNOWN_VOICE_STATE = 10065
 
 
 class DiscordRequest:
@@ -77,33 +92,118 @@ def _discord_headers():
     return {"Authorization": f"Bot {os.environ.get('DISCORD_BOT_TOKEN')}"}
 
 
-def _get_voice_channel_member_ids(guild_id, user_id):
-    """Return IDs of all users in the same voice channel as user_id, or None if not in one or on error."""
+def _log_voice_lookup_failure(user_id, reason):
+    print(f"Voice lookup failed for user {user_id}: {reason}")
+
+
+def _describe_failed_response(response):
+    reason = f"status={response.status_code}"
+    if response.status_code == 429:
+        headers = {
+            name: value
+            for name, value in response.headers.items()
+            if name.lower().startswith("x-ratelimit-")
+            or name.lower() == "retry-after"
+        }
+        return f"{reason} headers={headers}"
+    return f"{reason} code={_discord_error_code(response)}"
+
+
+def _discord_error_code(response):
     try:
-        DISCORD_API = "https://discord.com/api/v10"
-        r = requests.get(
-            f"{DISCORD_API}/guilds/{guild_id}/voice-states",
-            headers=_discord_headers(),
-        )
-        r.raise_for_status()
-        voice_states = r.json()
-        channel_id = next(
-            (
-                vs["channel_id"]
-                for vs in voice_states
-                if vs.get("user_id") == user_id
-            ),
-            None,
-        )
-        if channel_id is None:
-            return None
-        return [
-            vs["user_id"]
-            for vs in voice_states
-            if vs.get("channel_id") == channel_id
-        ]
+        return response.json().get("code")
     except Exception:
         return None
+
+
+def _get_voice_channel_id(session, guild_id, user_id, deadline):
+    """
+    Return the ID of the voice channel that `user_id` is in, or `None` if they are
+    not in one or the lookup failed.  Failures are logged and never raised.
+    """
+
+    def get():
+        remaining = max(deadline - time.monotonic(), 0.001)
+        return session.get(
+            f"{DISCORD_API}/guilds/{guild_id}/voice-states/{user_id}",
+            headers=_discord_headers(),
+            timeout=min(VOICE_REQUEST_TIMEOUT, remaining),
+        )
+
+    try:
+        r = get()
+        if r.status_code == 429:
+            # Retry once, but only if we can do so before the deadline
+            retry_after = float(r.headers.get("Retry-After", "inf"))
+            if time.monotonic() + retry_after < deadline:
+                _log_voice_lookup_failure(
+                    user_id, f"{_describe_failed_response(r)}, retrying"
+                )
+                time.sleep(retry_after)
+                r = get()
+
+        if r.status_code == 200:
+            return r.json().get("channel_id")
+
+        if (
+            r.status_code != 404
+            or _discord_error_code(r) != UNKNOWN_VOICE_STATE
+        ):
+            _log_voice_lookup_failure(user_id, _describe_failed_response(r))
+    except Exception as e:
+        # Log only the type as `requests` includes the value of a malformed
+        # header in its message, which would expose the bot token
+        _log_voice_lookup_failure(user_id, type(e).__name__)
+    return None
+
+
+def _get_present_user_ids(filmbot, guild_id, user_id):
+    """
+    Return `user_id` followed by the other registered users found in the same voice
+    channel.  Users whose lookup fails or doesn't finish in time are left out.
+    """
+    deadline = time.monotonic() + VOICE_LOOKUP_BUDGET
+    session = requests.Session()
+    session.mount(
+        "https://",
+        requests.adapters.HTTPAdapter(pool_maxsize=VOICE_LOOKUP_CONCURRENCY),
+    )
+    executor = ThreadPoolExecutor(max_workers=VOICE_LOOKUP_CONCURRENCY)
+
+    def get_channel_ids(user_ids):
+        futures = {
+            uid: executor.submit(
+                _get_voice_channel_id, session, guild_id, uid, deadline
+            )
+            for uid in user_ids
+        }
+        done, _ = wait(
+            futures.values(), timeout=max(deadline - time.monotonic(), 0)
+        )
+        channel_ids = {}
+        for uid, future in futures.items():
+            if future in done:
+                channel_ids[uid] = future.result()
+            else:
+                _log_voice_lookup_failure(uid, "out of time")
+        return channel_ids
+
+    try:
+        channel_id = get_channel_ids([user_id]).get(user_id)
+        if channel_id is None:
+            return [user_id]
+
+        others = [uid for uid in filmbot.get_users() if uid != user_id]
+        return [user_id] + [
+            uid
+            for uid, other_channel_id in get_channel_ids(others).items()
+            if other_channel_id == channel_id
+        ]
+    finally:
+        # Using `executor` as a context manager would wait for every request, as
+        # `requests` timeouts don't limit the total duration of a request
+        executor.shutdown(wait=False, cancel_futures=True)
+        session.close()
 
 
 def encode_TMDB(tmdb_id, film_name_with_year):
@@ -358,10 +458,7 @@ def handle_application_command(event, client):
 
     elif command == "watch":
         nominator_id = body["data"]["options"][0]["value"]
-        voice_user_ids = _get_voice_channel_member_ids(guild_id, user_id)
-        present_user_ids = (
-            voice_user_ids if voice_user_ids is not None else [user_id]
-        )
+        present_user_ids = _get_present_user_ids(filmbot, guild_id, user_id)
         film, recorded_user_ids = filmbot.start_watching_film(
             NominatorUserID=nominator_id,
             DateTime=now,
