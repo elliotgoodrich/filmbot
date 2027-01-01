@@ -1,7 +1,8 @@
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime
 import io
 import os
+import re
 import threading
 import time
 import unittest
@@ -38,6 +39,7 @@ SHAME_COMPONENT = {
 def discord_response(status, body=None, headers=None):
     response = NonCallableMagicMock()
     response.status_code = status
+    response.ok = status < 400
     response.json.return_value = body if body is not None else {}
     response.headers = headers or {}
     return response
@@ -579,8 +581,8 @@ class TestDiscordHandler(unittest.TestCase):
 
         # 4. Check /watch
         with patch(
-            "discord_handler.requests.Session.get",
-            return_value=NOT_IN_VOICE,
+            "discord_handler.requests.request",
+            return_value=discord_response(500),
         ):
             watch_response = handle_discord(
                 {
@@ -592,6 +594,8 @@ class TestDiscordHandler(unittest.TestCase):
                                 {"value": filmguid},
                             ],
                         },
+                        "id": "interaction",
+                        "token": "token",
                         "guild_id": "123",
                         "member": {
                             "user": {
@@ -988,16 +992,27 @@ class TestDiscordHandler(unittest.TestCase):
         )
         self.assertEqual(result["data"]["flags"], DiscordFlag.EPHEMERAL_FLAG)
 
-    def watch(self, voice, *, user_id="caller", registered=None):
+    def watch(
+        self,
+        voice,
+        *,
+        user_id="caller",
+        registered=("caller", "u1", "u2", "u3"),
+        callback=discord_response(204),
+        edit=discord_response(200),
+    ):
         """
         Run `/watch` as `user_id` with `voice` mapping each user ID to a list of
-        results for successive lookups, where a result is a response, an exception
-        to raise, or a function to call.  Return the attendees that were recorded
-        and everything that was logged.
+        results for successive lookups.  `callback` and `edit` are the results of
+        sending and editing the response.  Each result is a response, an exception
+        to raise, or a function to call.
+
+        Return the attendees that were recorded and everything that was logged.
+        Sets `self.requests` to the requests made to Discord in order,
+        `self.messages` to the content of each message that Discord accepted, and
+        `self.returned` to the value returned to Discord.
         """
         guild_id = "voice-guild"
-        if registered is None:
-            registered = ["caller", "u1", "u2", "u3"]
         set_db(
             self.dynamodb_client,
             {
@@ -1011,10 +1026,10 @@ class TestDiscordHandler(unittest.TestCase):
                 ]
             },
         )
-        filmbot = FilmBot(
+        self.filmbot = FilmBot(
             DynamoDBClient=self.dynamodb_client, GuildID=guild_id
         )
-        filmbot.nominate_film(
+        self.filmbot.nominate_film(
             DiscordUserID="u1",
             FilmName="My Film",
             NewFilmID="film",
@@ -1022,34 +1037,66 @@ class TestDiscordHandler(unittest.TestCase):
             DateTime=datetime(2024, 6, 1),
         )
 
-        self.lookups = []
+        self.requests = []
+        self.messages = []
         remaining = {uid: list(results) for uid, results in voice.items()}
+        api = "https://discord.com/api/v10"
 
-        def get(url, *, headers, timeout):
-            prefix = (
-                f"https://discord.com/api/v10/guilds/{guild_id}/voice-states/"
-            )
-            self.assertTrue(url.startswith(prefix), url)
-            uid = url[len(prefix) :]
-            self.lookups.append(uid)
-            self.assertEqual(headers["Authorization"], "Bot secret-token")
-            self.assertGreater(timeout, 0)
-            self.assertLessEqual(timeout, 1)
-            result = remaining[uid].pop(0)
+        def resolve(result):
             if isinstance(result, Exception):
                 raise result
             return result() if callable(result) else result
+
+        def get(url, *, headers, timeout):
+            prefix = f"{api}/guilds/{guild_id}/voice-states/"
+            self.assertTrue(url.startswith(prefix), url)
+            uid = url[len(prefix) :]
+            self.requests.append(uid)
+            self.assertEqual(headers["Authorization"], "Bot secret-token")
+            self.assertGreater(timeout, 0)
+            self.assertLessEqual(timeout, 2)
+            return resolve(remaining[uid].pop(0))
+
+        def request(method, url, *, json, timeout):
+            self.assertLessEqual(timeout, 2)
+            self.requests.append(method)
+            if method == "POST":
+                self.assertEqual(
+                    url, f"{api}/interactions/int-id/int-token/callback"
+                )
+                self.assertEqual(
+                    json["type"], DiscordResponse.CHANNEL_MESSAGE_WITH_SOURCE
+                )
+                # The film must have started before we say that it has
+                self.assertEqual(len(self.filmbot.get_watched_films()), 1)
+                response, data = resolve(callback), json["data"]
+            else:
+                self.assertEqual(method, "PATCH")
+                self.assertEqual(
+                    url,
+                    f"{api}/webhooks/app-id/int-token/messages/@original",
+                )
+                self.assertEqual(json["allowed_mentions"], {"parse": []})
+                response, data = resolve(edit), json
+            if response.ok:
+                self.messages.append(data["content"])
+            return response
 
         output = io.StringIO()
         with (
             patch.dict(os.environ, {"DISCORD_BOT_TOKEN": "secret-token"}),
             patch("discord_handler.requests.Session.get", side_effect=get),
+            patch("discord_handler.requests.request", side_effect=request),
             redirect_stdout(output),
+            redirect_stderr(output),
         ):
-            response = handle_discord(
+            self.returned = handle_discord(
                 {
                     "body-json": {
                         "type": DiscordRequest.APPLICATION_COMMAND,
+                        "id": "int-id",
+                        "token": "int-token",
+                        "application_id": "app-id",
                         "data": {
                             "name": "watch",
                             "options": [{"value": "u1"}],
@@ -1061,18 +1108,30 @@ class TestDiscordHandler(unittest.TestCase):
                 self.dynamodb_client,
             )
 
-        self.assertIn("Started watching My Film!", response["data"]["content"])
-        self.assertNotIn("secret-token", output.getvalue())
-        attended = filmbot.get_watched_films()[0].UsersAttended or set()
+        log = output.getvalue()
+        self.assertNotIn("secret-token", log)
+        self.assertNotIn("int-token", log)
+        # Failed assertions above would otherwise be handled as failed requests
+        self.assertNotIn("AssertionError", log)
+        attended = self.filmbot.get_watched_films()[0].UsersAttended
+        users = self.filmbot.get_users()
         for uid in registered:
             self.assertEqual(
-                f"<@{uid}>"
-                in response["data"]["content"].split("Anyone else")[0],
-                uid in attended,
+                users[uid].AttendanceVoteID,
+                "film" if uid in attended else None,
             )
-        return attended, output.getvalue()
+        return attended, log
 
-    def test_watch_records_same_channel_only(self):
+    def assertMentions(self, content, user_ids):
+        self.assertIn("Started watching My Film!", content)
+        line = next(
+            line
+            for line in content.split("\n")
+            if line.startswith("Recorded attendance for:")
+        )
+        self.assertCountEqual(re.findall("<@(.*?)>", line), user_ids)
+
+    def test_watch_replies_before_looking_up_others(self):
         attended, log = self.watch(
             {
                 "caller": [in_channel("a")],
@@ -1083,6 +1142,13 @@ class TestDiscordHandler(unittest.TestCase):
         )
         self.assertEqual(attended, {"caller", "u1"})
         self.assertEqual(log, "")
+        self.assertIsNone(self.returned)
+        self.assertEqual(self.requests[:2], ["POST", "caller"])
+        self.assertCountEqual(self.requests[2:-1], ["u1", "u2", "u3"])
+        self.assertEqual(self.requests[-1], "PATCH")
+        self.assertEqual(len(self.messages), 2)
+        self.assertMentions(self.messages[0], ["caller"])
+        self.assertMentions(self.messages[1], ["caller", "u1"])
 
     def test_watch_records_everyone_in_channel(self):
         # Use more users than can be looked up at once
@@ -1091,14 +1157,14 @@ class TestDiscordHandler(unittest.TestCase):
             {uid: [in_channel("a")] for uid in users}, registered=users
         )
         self.assertEqual(attended, set(users))
-        self.assertCountEqual(self.lookups, users)
+        self.assertMentions(self.messages[-1], users)
         self.assertEqual(log, "")
 
     def test_watch_caller_not_in_voice(self):
         for response in (NOT_IN_VOICE, in_channel(None)):
             attended, log = self.watch({"caller": [response]})
             self.assertEqual(attended, {"caller"})
-            self.assertEqual(self.lookups, ["caller"])
+            self.assertEqual(self.requests, ["POST", "caller"])
             self.assertEqual(log, "")
 
     def test_watch_caller_lookup_fails(self):
@@ -1106,29 +1172,71 @@ class TestDiscordHandler(unittest.TestCase):
         unknown_guild = discord_response(404, {"code": 10004})
         attended, log = self.watch({"caller": [unknown_guild]})
         self.assertEqual(attended, {"caller"})
+        self.assertEqual(self.requests, ["POST", "caller"])
         self.assertIn("user caller: status=404 code=10004", log)
 
     def test_watch_unregistered_caller(self):
-        attended, _ = self.watch(
+        start = FilmBot.start_watching_film
+
+        def start_watching_film(filmbot, **kwargs):
+            film, user_ids = start(filmbot, **kwargs)
+            # DynamoDB rejects empty sets, but `moto` doesn't
+            self.assertNotIn(
+                "UsersAttended", film.toDict(GuildID="voice-guild")
+            )
+            return film, user_ids
+
+        with patch.object(FilmBot, "start_watching_film", start_watching_film):
+            attended, _ = self.watch(
+                {
+                    "guest": [in_channel("a")],
+                    "caller": [NOT_IN_VOICE],
+                    "u1": [in_channel("a")],
+                    "u2": [in_channel("a")],
+                    "u3": [NOT_IN_VOICE],
+                },
+                user_id="guest",
+            )
+            self.assertEqual(attended, {"u1", "u2"})
+            self.assertMentions(self.messages[0], [])
+            self.assertMentions(self.messages[1], ["u1", "u2"])
+
+            attended, _ = self.watch(
+                {"guest": [NOT_IN_VOICE]}, user_id="guest"
+            )
+            self.assertEqual(attended, set())
+
+    def test_watch_reply_fails(self):
+        for callback in (
+            discord_response(500),
+            requests.exceptions.ReadTimeout("/int-token/callback"),
+        ):
+            attended, log = self.watch({}, callback=callback)
+            self.assertEqual(attended, {"caller"})
+            self.assertEqual(self.requests, ["POST"])
+            self.assertMentions(self.returned["data"]["content"], ["caller"])
+            self.assertIn("Interaction POST request failed", log)
+
+    def test_watch_edit_fails(self):
+        attended, log = self.watch(
             {
-                "guest": [in_channel("a")],
-                "caller": [NOT_IN_VOICE],
+                "caller": [in_channel("a")],
                 "u1": [in_channel("a")],
-                "u2": [in_channel("a")],
+                "u2": [NOT_IN_VOICE],
                 "u3": [NOT_IN_VOICE],
             },
-            user_id="guest",
+            edit=requests.exceptions.ConnectionError("/int-token/messages"),
         )
-        self.assertEqual(attended, {"u1", "u2"})
+        self.assertEqual(attended, {"caller", "u1"})
+        self.assertIsNone(self.returned)
+        self.assertIn("PATCH request failed: ConnectionError", log)
 
     def test_watch_member_lookup_fails(self):
         attended, log = self.watch(
             {
                 "caller": [in_channel("a")],
                 "u1": [discord_response(403, {"code": 50001})],
-                "u2": [
-                    requests.exceptions.InvalidHeader("Bot secret-token\n")
-                ],
+                "u2": [requests.exceptions.InvalidHeader("Bot secret-token")],
                 "u3": [in_channel("a")],
             }
         )
@@ -1136,24 +1244,114 @@ class TestDiscordHandler(unittest.TestCase):
         self.assertIn("user u1: status=403 code=50001", log)
         self.assertIn("user u2: InvalidHeader", log)
 
-    def test_watch_member_rate_limited(self):
+    def test_watch_unexpected_failure_after_reply(self):
+        with patch(
+            "discord_handler._get_others_in_voice_channel",
+            side_effect=Exception("DynamoDB failed"),
+        ):
+            attended, log = self.watch({})
+        self.assertEqual(attended, {"caller"})
+        self.assertIsNone(self.returned)
+        self.assertIn("DynamoDB failed", log)
+
+    def test_watch_rate_limited(self):
+        attended, log = self.watch(
+            {
+                "caller": [rate_limited(0.01), in_channel("a")],
+                "u1": [rate_limited(0.01), in_channel("a")],
+                "u2": [
+                    rate_limited(0.01),
+                    rate_limited(0.01),
+                    in_channel("a"),
+                ],
+                "u3": [NOT_IN_VOICE],
+            }
+        )
+        self.assertEqual(attended, {"caller", "u1", "u2"})
+        self.assertIn("user u1: status=429", log)
+        self.assertIn("'X-RateLimit-Bucket': 'voice-bucket'", log)
+
+    def test_watch_rate_limited_for_too_long(self):
+        start = time.monotonic()
+        attended, log = self.watch(
+            {"caller": [in_channel("a")], "u1": [rate_limited(60)]},
+            registered=["caller", "u1"],
+        )
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertEqual(attended, {"caller"})
+        self.assertEqual(self.requests, ["POST", "caller", "u1"])
+        self.assertIn("user u1: rate limited for too long", log)
+
+    def test_watch_waits_for_rate_limit_to_reset(self):
+        times = []
+
+        def last_allowed():
+            times.append(time.monotonic())
+            return discord_response(
+                200,
+                {"channel_id": "a"},
+                {
+                    "X-RateLimit-Remaining": "0",
+                    "X-RateLimit-Reset-After": "0.3",
+                },
+            )
+
+        def after_reset():
+            times.append(time.monotonic())
+            return in_channel("a")
+
+        attended, log = self.watch(
+            {"caller": [last_allowed], "u1": [after_reset]},
+            registered=["caller", "u1"],
+        )
+        self.assertEqual(attended, {"caller", "u1"})
+        self.assertGreater(times[1] - times[0], 0.25)
+        self.assertEqual(log, "")
+
+    def test_watch_user_registers_during_lookup(self):
+        def register():
+            self.filmbot.record_attendance_vote(
+                DiscordUserID="u1", DateTime=datetime.now()
+            )
+            return in_channel("a")
+
         attended, log = self.watch(
             {
                 "caller": [in_channel("a")],
-                # Too long to wait
-                "u1": [rate_limited(60)],
-                # Short enough to retry
-                "u2": [rate_limited(0.01), in_channel("a")],
-                # Retried only once
-                "u3": [rate_limited(0.01), rate_limited(0.01)],
+                "u1": [register],
+                "u2": [NOT_IN_VOICE],
+                "u3": [NOT_IN_VOICE],
             }
         )
-        self.assertEqual(attended, {"caller", "u2"})
-        self.assertCountEqual(
-            self.lookups, ["caller", "u1", "u2", "u2", "u3", "u3"]
-        )
-        self.assertIn("user u1: status=429", log)
-        self.assertIn("'X-RateLimit-Bucket': 'voice-bucket'", log)
+        self.assertEqual(attended, {"caller", "u1"})
+        self.assertMentions(self.messages[-1], ["caller", "u1"])
+        self.assertEqual(log, "")
+
+    def test_watch_recording_conflicts(self):
+        record = FilmBot.record_attendance_vote
+        failures = {"u1": 1, "u2": 2}
+
+        def record_attendance_vote(filmbot, *, DiscordUserID, DateTime):
+            if failures.get(DiscordUserID, 0):
+                failures[DiscordUserID] -= 1
+                raise Exception("TransactionConflict")
+            return record(
+                filmbot, DiscordUserID=DiscordUserID, DateTime=DateTime
+            )
+
+        with patch.object(
+            FilmBot, "record_attendance_vote", record_attendance_vote
+        ):
+            attended, log = self.watch(
+                {
+                    uid: [in_channel("a")]
+                    for uid in ("caller", "u1", "u2", "u3")
+                }
+            )
+        # One failure is retried but the second isn't
+        self.assertEqual(attended, {"caller", "u1", "u3"})
+        self.assertMentions(self.messages[-1], ["caller", "u1", "u3"])
+        self.assertIn("TransactionConflict", log)
 
     def test_watch_slow_lookups_stay_within_budget(self):
         release = threading.Event()

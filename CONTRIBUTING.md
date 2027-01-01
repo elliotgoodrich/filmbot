@@ -59,6 +59,9 @@ Never share your bot token or commit it to the repository.
 
 All commits to `main` that pass the unit tests will be deployed automatically.
 
+The timeout of the Lambda function must be at least 20 seconds, as `/watch`
+replies to Discord first and then looks up who else is in the voice channel.
+
 ## Architecture
 
   * [`lambda_function.py`](discord_handler/lambda_function.py) is the AWS Lambda entry point, which calls into
@@ -112,5 +115,5 @@ The records with sort key starting with `"FILM#WATCHED#"` contain the following 
   * `IMDbID` is `NULL` or an IMDb ID (e.g. `"0113375"`)
   * `CastVotes` is a non-negative integer representing the number of preference votes the film received
   * `AttendanceVotes` is a non-negative integer representing the number of attendance votes for the user who nominated this film
-  * `UsersAttended` is `NULL` or a non-empty set of Discord user IDs of those who attended (DynamoDB does not support empty string sets)
+  * `UsersAttended` is a non-empty set of Discord user IDs of those who attended, or is missing if no-one has been recorded yet (DynamoDB does not support empty string sets)
   * `DateNominated` is an ISO 8601 formatted string of the UTC datetime this film was nominated

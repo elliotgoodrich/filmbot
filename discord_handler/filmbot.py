@@ -172,7 +172,7 @@ class Film:
         )
 
     def toDict(self, *, GuildID):
-        return {
+        result = {
             "PK": {"S": GuildID},
             "SK": {"S": self.SK},
             "FilmName": {"S": self.FilmName},
@@ -187,6 +187,11 @@ class Film:
             ),
             "DateNominated": {"S": datetime.isoformat(self.DateNominated)},
         }
+        # DynamoDB doesn't support empty sets, and can only add users later if
+        # the attribute is missing rather than `NULL`
+        if self.UsersAttended is not None and not self.UsersAttended:
+            del result[FILM_UsersAttended]
+        return result
 
     @staticmethod
     def fromDict(dict):
@@ -200,7 +205,11 @@ class Film:
             DiscordUserID=dict[FILM_DiscordUserID]["S"],
             CastVotes=int(dict[FILM_CastVotes]["N"]),
             AttendanceVotes=int(dict[FILM_AttendanceVotes]["N"]),
-            UsersAttended=unkeyed(dict[FILM_UsersAttended]),
+            UsersAttended=(
+                unkeyed(dict[FILM_UsersAttended])
+                if FILM_UsersAttended in dict
+                else set()
+            ),
             DateNominated=datetime.fromisoformat(
                 dict[FILM_DateNominated]["S"]
             ),

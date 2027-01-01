@@ -37,8 +37,20 @@ def verify_signature(event):
         raise Exception(f"[UNAUTHORIZED] Invalid request signature: {e}")
 
 
+def redact(event):
+    """
+    Return `event` without the interaction token, as anyone with it can edit and
+    send messages as FilmBot for 15 minutes.
+    """
+    body = event.get("body-json")
+    if isinstance(body, dict) and "token" in body:
+        body = {**body, "token": "[redacted]"}
+    # `rawBody` is the same as `body-json` so there's no need to log both
+    return {**event, "rawBody": "[redacted]", "body-json": body}
+
+
 def lambda_handler(event, context):
-    print(f"in={json.dumps(event)}")
+    print(f"in={json.dumps(redact(event))}")
     verify_signature(event)
     response = handle_discord(event, client)
     print(f"out={json.dumps(response)}")

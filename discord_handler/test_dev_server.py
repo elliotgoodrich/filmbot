@@ -1,3 +1,5 @@
+from contextlib import redirect_stdout
+import io
 import json
 import os
 import threading
@@ -80,3 +82,13 @@ class TestDevServer(unittest.TestCase):
     def test_data_is_kept_between_commands(self):
         self.command("nominate", film="Arrival (2016)")
         self.assertIn("Arrival (2016)", self.command("peek"))
+
+    def test_interaction_token_is_not_logged(self):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            response = self.post(
+                {"type": DiscordRequest.PING, "token": "secret-token"}
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('"type": 1', output.getvalue())
+        self.assertNotIn("secret-token", output.getvalue())
